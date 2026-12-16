@@ -67,6 +67,51 @@ export function SupersetAssets() {
   }, [publicInstance]);
   useEffect(() => { void load(); }, [load]);
 
+  const refreshAndSynchronize = async () => {
+    setLoading(true); setError(undefined);
+    try {
+      const nextMappings: Row[] = await admin('/superset-instances/mappings');
+      const selected = publicInstance && nextMappings.some(item => item.public_code === publicInstance)
+        ? nextMappings.find(item => item.public_code === publicInstance)
+        : nextMappings.find(item => item.is_default && item.active) ?? nextMappings.find(item => item.active);
+      if (!selected) throw new Error('نگاشت فعال Superset عمومی به عملیاتی تعریف نشده است');
+
+      setPublicInstance(selected.public_code); setMappings(nextMappings);
+
+      const live = await liveCatalog(selected.public_code);
+
+      await Promise.all(live.map((asset: Row) =>
+        admin('/superset-assets', {
+          method: 'POST',
+          body: JSON.stringify({
+            externalId: asset.externalId,
+            assetType: asset.assetType,
+            title: asset.title,
+            urlPath: asset.urlPath,
+            ownerExternalId: null,
+            published: asset.published,
+            instanceCode: selected.operation_code,
+          }),
+        })
+      ));
+
+      const [allAssets, accessOptions] = await Promise.all([
+        admin<Row[]>('/superset-assets'),
+        admin<Row>('/superset-assets/access-options'),
+      ]);
+
+      setCatalog(live);
+      setStored(allAssets.filter((asset: Row) => asset.instance_code === selected.operation_code));
+      setSubjects(accessOptions.subjects);
+      message.success('کاتالوگ Superset با درخت دسترسی همگام شد');
+    } catch (reason) {
+      setError((reason as Error).message);
+      message.error((reason as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const rows = useMemo<Row[]>(() => {
     const byExternalId = new Map(stored.map((asset) => [`${asset.asset_type}:${asset.external_id}`, asset]));
     const liveIds = new Set(catalog.map((asset) => `${asset.assetType}:${asset.externalId}`));
@@ -134,7 +179,7 @@ export function SupersetAssets() {
           label:`${item.public_name} → ${item.operation_name}`}))}/>
     </Card>
     {error && <Alert showIcon type="error" message="دریافت کاتالوگ ناموفق بود" description={error} action={<Button onClick={() => void load()}>تلاش مجدد</Button>} />}
-    <Card title="گزارش‌ها و داشبوردها" extra={<Button loading={loading} onClick={() => void load()}>دریافت مجدد از API</Button>}>
+    <Card title="گزارش‌ها و داشبوردها" extra={<Button loading={loading} onClick={() => void refreshAndSynchronize()}>دریافت مجدد از API</Button>}>
       <Table rowKey="key" loading={loading} dataSource={rows} pagination={{ pageSize: 20 }} columns={[
         { title: 'عنوان', dataIndex: 'title' },
         { title: 'نوع', dataIndex: 'assetType', render: (value) => <Tag color={value === 'DASHBOARD' ? 'blue' : 'purple'}>{value === 'DASHBOARD' ? 'داشبورد' : 'نمودار / گزارش'}</Tag> },
@@ -166,3 +211,4 @@ export function SupersetAssets() {
     </Modal>
   </Space>;
 }
+
