@@ -8,6 +8,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import com.aurevia.authz.openfga.RelationshipAuthorizationPort;
 import com.aurevia.authz.identity.CanonicalIdentityResolver;
 
+
 @Component
 class AdminAuthorizationInterceptor implements HandlerInterceptor {
   private final RelationshipAuthorizationPort relationships;
@@ -33,7 +34,7 @@ class AdminAuthorizationInterceptor implements HandlerInterceptor {
       allowed=false;
     }
     if (!allowed) {
-      com.aurevia.authz.api.ApiError.of("ACCESS_DENIED",
+      com.kandoo.authz.api.ApiError.of("ACCESS_DENIED",
           "Administrative permission required: " + permission, request)
           .write(response, HttpStatus.FORBIDDEN.value());
     }
@@ -50,6 +51,19 @@ class AdminAuthorizationInterceptor implements HandlerInterceptor {
     // administrative act, not ordinary navigation, so can_view is deliberately not enough.
     if (uri.contains("/diagnostics/")) return "can_manage";
     if ("GET".equals(method) || "HEAD".equals(method)) return "can_view";
+
+    // Refreshing/synchronizing the Superset catalog is allowed for every user
+    // who can view the Superset catalog page.
+    if ("POST".equals(method) && uri.endsWith("/superset-assets")) {
+      return "can_view";
+    }
+    // Publishing/unpublishing a Superset asset is allowed for users
+   // who can view the Superset catalog page.
+    if ("PUT".equals(method)
+      && uri.matches(".*/superset-assets/[0-9a-fA-F-]+/published$")) {
+      return "can_view";
+    }
+
     if ("DELETE".equals(method)) return "can_delete";
     if ("PUT".equals(method) || "PATCH".equals(method)) return "can_edit";
     if ("POST".equals(method) && isPrivilegedOperation(uri)) return "can_manage";
@@ -75,6 +89,7 @@ class AdminAuthorizationInterceptor implements HandlerInterceptor {
     if(uri.contains("/service-targets")) return "resource:proxy.target";
     if(uri.contains("/proxy-routes/") && uri.contains("/operations")) return "resource:proxy.operation";
     if(uri.contains("/proxy-routes")) return "resource:proxy.route";
-    return "application:aurevia";
+    return "application:kandoo";
   }
 }
+
