@@ -17,6 +17,14 @@ public class SupersetAssetController {
   private final SupersetAssetService service;
   public SupersetAssetController(SupersetAssetService service) { this.service = service; }
 
+  @PutMapping("/superset-assets/{assetId}/published")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void setPublished(
+    @PathVariable UUID assetId,
+    @RequestParam boolean published) {
+    service.setPublished(assetId, published);
+  }
+
   @GetMapping("/superset-assets")
   public List<AssetView> assets() { return service.assets(); }
 
@@ -67,3 +75,4 @@ public class SupersetAssetController {
     service.revoke(assetId, grantId, actor);
   }
 }
+
