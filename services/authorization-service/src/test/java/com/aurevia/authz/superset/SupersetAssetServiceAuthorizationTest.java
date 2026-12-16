@@ -117,6 +117,52 @@ class SupersetAssetServiceAuthorizationTest {
   }
 
   @Test
+  void synchronizesAnExistingAssetInsteadOfCreatingADuplicate() {
+    var repository = mock(SupersetAssetRepository.class);
+    var instanceId = UUID.randomUUID();
+    var assetId = UUID.randomUUID();
+    var resourceId = UUID.randomUUID();
+    var resourceKey = "external_resource:superset/superset-operation/dashboard/29";
+
+    when(repository.activeOperationInstance("superset-operation"))
+        .thenReturn(Optional.of(new SupersetAssetModels.OperationInstance(
+            instanceId, "superset-operation")));
+    when(repository.existing(instanceId, "29", "DASHBOARD"))
+        .thenReturn(Optional.of(new SupersetAssetModels.ExistingAsset(
+            assetId, resourceId, resourceKey)));
+
+    var service = new SupersetAssetService(repository,
+        mock(RelationshipAuthorizationPort.class),
+        mock(AccessAdministrationService.class),
+        mock(AuditTrail.class),
+        mock(SupersetInstanceService.class),
+        mock(CanonicalIdentityResolver.class));
+
+    var command = new SupersetAssetModels.AssetCommand(
+        "29", "DASHBOARD", "گزارشات 360 شاپرک",
+        "/superset/dashboard/29/", null, true, "superset-operation");
+
+    var result = service.create(command, "test");
+
+    assertThat(result.id()).isEqualTo(assetId);
+    assertThat(result.resourceId()).isEqualTo(resourceId);
+    assertThat(result.resourceKey()).isEqualTo(resourceKey);
+    assertThat(result.existing()).isTrue();
+
+    verify(repository).update(assetId, resourceId,
+        new SupersetAssetModels.AssetCommand(
+            "29", "DASHBOARD", "گزارشات 360 شاپرک",
+            "/superset/dashboard/29/", null, true, "superset-operation"));
+
+    verify(repository, never()).create(
+        org.mockito.ArgumentMatchers.any(),
+        org.mockito.ArgumentMatchers.any(),
+        org.mockito.ArgumentMatchers.any(),
+        org.mockito.ArgumentMatchers.any(),
+        org.mockito.ArgumentMatchers.any(),
+        org.mockito.ArgumentMatchers.any());
+  }
+  @Test
   void designerCanListAndEditEveryRegisteredDashboard() {
     var service = viewer();
     var relationships = mock(RelationshipAuthorizationPort.class);
