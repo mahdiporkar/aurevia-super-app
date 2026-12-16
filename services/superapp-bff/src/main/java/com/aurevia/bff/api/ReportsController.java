@@ -37,7 +37,7 @@ public class ReportsController {
     }
     // The normal catalog has no selected instance. Enumerate only integrations
     // visible to this subject, then retain the asset-level checks per operation.
-    return authorization.supersetIntegrations(identity.issuer(),identity.subject())
+    return authorization.supersetIntegrations(identity.issuer(),identity.subject(),identity.username())
         .flatMapMany(Flux::fromIterable)
         .map(integration->mappingCode(integration.get("key")))
         .distinct()
@@ -49,12 +49,66 @@ public class ReportsController {
         .collectList();
   }
 
+  @GetMapping("/superset-admin")
+  Mono<Map<String, Object>> supersetAdmin(Principal principal) {
+    SessionIdentity identity = SessionIdentity.from(principal);
+
+    return authorization.supersetIntegrations(identity.issuer(), identity.subject(),identity.username())
+      .flatMap(integrations -> {
+        if (integrations == null || integrations.isEmpty()) {
+          return Mono.just(Map.of("available", false));
+        }
+
+        return Flux.fromIterable(integrations)
+          .map(integration -> mappingCode(integration.get("key")))
+          .distinct()
+          .concatMap(publicInstance ->
+            authorization.resolveSupersetProxy(publicInstance, identity)
+              .flatMap(target -> {
+                String operationCode = mappingCode(target.get("operation_code"));
+
+                return authorization.supersetAccess(identity,
+                    operationCode,
+                    operationCode,
+                    "/",
+                    "GET",
+                    "",
+                    null,
+                    null)
+                  .map(decision -> {
+                    boolean admin =
+                      "ALLOW".equals(decision.get("result"))
+                        && "SUPERSET_ADMIN_ALLOWED".equals(
+                        decision.get("reasonCode"))
+                        && Boolean.TRUE.equals(
+                        decision.get("editAllowed"));
+
+                    if (!admin) {
+                      return Map.<String, Object>of(
+                        "available", false);
+                    }
+
+                    return Map.<String, Object>of(
+                      "available", true,
+                      "url",
+                      "/api/v1/superset-instances/"
+                        + publicInstance
+                        + "/");
+                  });
+              }))
+          .filter(result ->
+            Boolean.TRUE.equals(result.get("available")))
+          .next()
+          .switchIfEmpty(Mono.just(
+            Map.<String, Object>of("available", false)));
+      });
+  }
   private Mono<List<Map>> reportsForMapping(SessionIdentity identity,String publicInstance) {
-    return authorization.resolveSupersetProxy(publicInstance)
+    return authorization.resolveSupersetProxy(publicInstance, identity)
         .flatMap(target->{
           String operationCode=mappingCode(target.get("operation_code"));
           String publicCode=mappingCode(target.get("public_code"));
-          return authorization.supersetAssets(identity.issuer(),identity.subject(),operationCode)
+          return authorization.supersetAssets(identity.issuer(),identity.subject(),identity.username(),operationCode)
               .map(assets->bindToMapping(assets,publicCode));
         });
   }
@@ -79,3 +133,4 @@ public class ReportsController {
     }).toList();
   }
 }
+
