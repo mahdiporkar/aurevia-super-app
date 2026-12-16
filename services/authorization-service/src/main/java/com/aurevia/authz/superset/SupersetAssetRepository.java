@@ -16,6 +16,8 @@ public interface SupersetAssetRepository {
   UUID catalogParentId();
   void create(UUID assetId, UUID resourceId, UUID parentResourceId, UUID instanceId, AssetCommand command,
       String resourceKey);
+  void update(UUID assetId, UUID resourceId, AssetCommand command);
+  void setPublished(UUID assetId, boolean published);
   Optional<GrantTarget> grantTarget(UUID assetId, String actionKey);
   boolean grantBelongsToAsset(UUID assetId, UUID grantId);
 }
