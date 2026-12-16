@@ -23,25 +23,89 @@ public class JdbcSupersetAssetRepository implements SupersetAssetRepository {
     this.json = json;
   }
 
-  @Override public List<AssetView> assets() {
+//  @Override public List<AssetView> assets() {
+//    return database.sql("""
+//        select sa.id,sa.resource_id,sa.instance_id,si.code instance_code,sa.external_id,
+//          sa.asset_type,sa.title,sa.url_path,sa.owner_external_id,sa.published,
+//          sa.tags::text tags,r.resource_key,r.name_fa,r.name_en
+//        from superset_asset sa join superset_instance si on si.id=sa.instance_id
+//        join resource r on r.id=sa.resource_id order by sa.asset_type,sa.title
+//        """).query((rs, row) -> asset(rs)).list();
+//  }
+
+  @Override
+  public List<AssetView> assets() {
     return database.sql("""
-        select sa.id,sa.resource_id,sa.instance_id,si.code instance_code,sa.external_id,
-          sa.asset_type,sa.title,sa.url_path,sa.owner_external_id,sa.published,
-          sa.tags::text tags,r.resource_key,r.name_fa,r.name_en
-        from superset_asset sa join superset_instance si on si.id=sa.instance_id
-        join resource r on r.id=sa.resource_id order by sa.asset_type,sa.title
-        """).query((rs, row) -> asset(rs)).list();
+        SELECT
+            sa.id,
+            sa.resource_id,
+            sa.instance_id,
+            si.code AS instance_code,
+            sa.external_id,
+            sa.asset_type,
+            sa.title,
+            sa.url_path,
+            sa.owner_external_id,
+            sa.published,
+            sa.tags::text AS tags,
+            r.resource_key,
+            r.name_fa,
+            r.name_en
+        FROM superset_asset sa
+        JOIN superset_instance si
+            ON si.id = sa.instance_id
+        JOIN resource r
+            ON r.id = sa.resource_id
+        WHERE sa.asset_type = 'DASHBOARD'
+          AND r.status = 'ACTIVE'
+        ORDER BY sa.title
+        """)
+      .query((rs, row) -> asset(rs))
+      .list();
   }
 
-  @Override public List<AssetView> publishedAssets(String instanceCode) {
+//  @Override public List<AssetView> publishedAssets(String instanceCode) {
+//    return database.sql("""
+//        select sa.id,sa.resource_id,sa.instance_id,si.code instance_code,sa.external_id,
+//          sa.asset_type,sa.title,sa.url_path,sa.owner_external_id,sa.published,
+//          sa.tags::text tags,r.resource_key,r.name_fa,r.name_en
+//        from superset_asset sa join superset_instance si on si.id=sa.instance_id and si.active
+//        join resource r on r.id=sa.resource_id
+//        where sa.published=true and si.code=:instance order by sa.title
+//        """).param("instance", instanceCode).query((rs, row) -> asset(rs)).list();
+//  }
+
+  @Override
+  public List<AssetView> publishedAssets(String instanceCode) {
     return database.sql("""
-        select sa.id,sa.resource_id,sa.instance_id,si.code instance_code,sa.external_id,
-          sa.asset_type,sa.title,sa.url_path,sa.owner_external_id,sa.published,
-          sa.tags::text tags,r.resource_key,r.name_fa,r.name_en
-        from superset_asset sa join superset_instance si on si.id=sa.instance_id and si.active
-        join resource r on r.id=sa.resource_id
-        where sa.published=true and si.code=:instance order by sa.title
-        """).param("instance", instanceCode).query((rs, row) -> asset(rs)).list();
+        SELECT
+            sa.id,
+            sa.resource_id,
+            sa.instance_id,
+            si.code AS instance_code,
+            sa.external_id,
+            sa.asset_type,
+            sa.title,
+            sa.url_path,
+            sa.owner_external_id,
+            sa.published,
+            sa.tags::text AS tags,
+            r.resource_key,
+            r.name_fa,
+            r.name_en
+        FROM superset_asset sa
+        JOIN superset_instance si
+            ON si.id = sa.instance_id AND si.active
+        JOIN resource r
+            ON r.id = sa.resource_id
+          AND si.code = :instance
+          AND sa.asset_type = 'DASHBOARD'
+          AND r.status = 'ACTIVE'
+        ORDER BY sa.title
+        """)
+      .param("instance", instanceCode)
+      .query((rs, row) -> asset(rs))
+      .list();
   }
 
   @Override public List<AssetGrantView> grants(UUID assetId) {
@@ -139,6 +203,102 @@ public class JdbcSupersetAssetRepository implements SupersetAssetRepository {
         """).param("child", resourceId).param("key", resourceKey).update();
   }
 
+  @Override
+  public void update(UUID assetId, UUID resourceId, AssetCommand command) {
+
+    // Reactivate the resource only when it was previously deprecated.
+    int reactivated = database.sql("""
+      update resource
+      set name_fa=:title,
+          name_en=:title,
+          status='ACTIVE',
+          version=version+1,
+          updated_at=now()
+      where id=:resource
+        and status='DEPRECATED'
+      """)
+      .param("title", command.title())
+      .param("resource", resourceId)
+      .update();
+
+    // Normal metadata synchronization for an already active resource.
+    if (reactivated == 0) {
+      database.sql("""
+        update resource
+        set name_fa=:title,
+            name_en=:title
+        where id=:resource
+          and status='ACTIVE'
+        """)
+        .param("title", command.title())
+        .param("resource", resourceId)
+        .update();
+    }
+
+    database.sql("""
+      update superset_asset
+      set title=:title,
+          url_path=:path,
+          owner_external_id=:owner,
+          synchronized_at=now()
+      where id=:asset
+        and resource_id=:resource
+      """)
+      .param("title", command.title())
+      .param("path", command.urlPath())
+      .param("owner", command.ownerExternalId())
+      .param("asset", assetId)
+      .param("resource", resourceId)
+      .update();
+
+    // A deprecated resource was removed from the parent relation.
+    // When it is added to the tree again, restore that relation.
+    if (reactivated == 1) {
+      database.sql("""
+        insert into outbox_event(
+          aggregate_type,
+          aggregate_id,
+          event_type,
+          payload,
+          idempotency_key
+        )
+        select
+          'resource',
+          r.id,
+          'RESOURCE_PARENT_WRITE',
+          jsonb_build_object(
+            'user',
+            'external_resource:superset-public',
+            'relation',
+            'parent',
+            'object',
+            'external_resource:' ||
+              replace(
+                regexp_replace(r.resource_key, '^external_resource:', ''),
+                ':',
+                '/'
+              )
+          ),
+          'SUPERSET_PARENT_REACTIVATE:' || r.id || ':' || r.version
+        from resource r
+        where r.id=:resource
+        on conflict (idempotency_key) do nothing
+        """)
+        .param("resource", resourceId)
+        .update();
+    }
+  }
+  @Override
+  public void setPublished(UUID assetId, boolean published) {
+    database.sql("""
+      update superset_asset
+      set published=:published
+      where id=:asset
+      """)
+      .param("published", published)
+      .param("asset", assetId)
+      .update();
+  }
   @Override public Optional<GrantTarget> grantTarget(UUID assetId, String actionKey) {
     return database.sql("""
         select sa.resource_id,a.id action_id from superset_asset sa
