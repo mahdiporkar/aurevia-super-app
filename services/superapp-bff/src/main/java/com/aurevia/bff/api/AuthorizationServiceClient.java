@@ -1,4 +1,5 @@
 package com.aurevia.bff.api;
+import com.aurevia.bff.security.SessionIdentity;
 
 import java.util.List;
 import java.util.Map;
@@ -70,7 +71,12 @@ public class AuthorizationServiceClient {
   public Mono<RouteResolution> resolveRoute(String path, String method) {
     return client.get()
         .uri(builder -> builder.path("/internal/v1/routes/resolve")
-            .queryParam("path", path).queryParam("method", method).build())
+            .queryParam("path", path).queryParam("method", method).build()) 
+        .headers(headers -> {
+          headers.set("X-Actor", identity.username());
+          headers.set("X-Actor-Subject", identity.subject());
+          headers.set("X-Actor-Issuer", identity.issuer());
+        })
         .retrieve()
         .bodyToMono(RouteResolution.class)
         .onErrorMap(org.springframework.web.reactive.function.client.WebClientResponseException.class,
