@@ -205,9 +205,10 @@ public class OperationalProxyController {
           }
           copy(exchange.getRequest().getHeaders(), headers, HttpHeaders.ACCEPT);
           copy(exchange.getRequest().getHeaders(), headers, HttpHeaders.CONTENT_TYPE);
+          copy(exchange.getRequest().getHeaders(), headers, HttpHeaders.ORIGIN);
           headers.set("X-Correlation-ID", correlation);
-          headers.set("X-Kandoo-Subject", subject);
-          headers.set("X-Kandoo-Issuer", issuer);
+          headers.set("X-aurevia-Subject", subject);
+          headers.set("X-aurevia-Issuer", issuer);
           if(route.preserveHost()&&exchange.getRequest().getHeaders().getHost()!=null) {
             headers.setHost(exchange.getRequest().getHeaders().getHost());
           }
