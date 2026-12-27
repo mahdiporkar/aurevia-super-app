@@ -5,6 +5,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+
 interface OuDirectoryRepository {
   UUID upsertUser(OuAccessService.LoginDirectoryIdentity identity,String safeAttributesJson);
   Optional<String> ouExternalIdByDn(String issuer,String ouDn);
@@ -12,6 +13,7 @@ interface OuDirectoryRepository {
   void deactivateOtherAssignments(UUID userId,UUID ouId);
   void assignOu(UUID userId,UUID ouId);
   void deactivateAssignments(UUID userId);
+  void lockOuSync(String issuer);
   String subjectKey(UUID userId);
   Optional<String> activeUserDn(UUID userId);
   List<CalculatedGroup> calculatedGroups();
