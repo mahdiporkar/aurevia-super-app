@@ -31,10 +31,12 @@ public final class LegacyTokenManager {
         .switchIfEmpty(Mono.defer(()->{
           audit.event("cache-miss",profile.id(),"success");
           evidence.legacyCache("miss",profile.id());
-          return coordinator.once(cache.lock(profile.id()),
-              ()->cache.read(profile.id(),profile.version(),profile.skewSeconds())
+          return coordinator.once(
+              cache.lock(profile.id()),
+              Duration.ofMillis(profile.responseTimeoutMs() + 2000L),
+              () -> cache.read(profile.id(), profile.version(), profile.skewSeconds())
                   .switchIfEmpty(acquireAndCache(profile)),
-              ()->cache.read(profile.id(),profile.version(),profile.skewSeconds()));
+              () -> cache.read(profile.id(), profile.version(), profile.skewSeconds()));
         })).map(token->new OutboundCredential(token.tokenType(),token.accessToken(),true)));
   }
 
