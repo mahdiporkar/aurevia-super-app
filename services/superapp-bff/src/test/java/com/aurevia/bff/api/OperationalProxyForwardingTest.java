@@ -139,6 +139,8 @@ class OperationalProxyForwardingTest {
 
     assertThat(sent.get(0).headers().getFirst("X-Internal-Legacy-Authorization")).isEqualTo("Bearer legacy-stale");
     assertThat(sent.get(1).headers().getFirst("X-Internal-Legacy-Authorization")).isEqualTo("Bearer legacy-fresh");
+    assertThat(sent.get(0).headers().containsKey("X-Internal-Legacy-Authorization")).isFalse();
+    assertThat(sent.get(1).headers().containsKey("X-Internal-Legacy-Authorization")).isFalse();
     // The user's Public IAM token is untouched by a legacy rejection.
     verify(refresh, never()).refresh(anyString(), any());
     verify(provider).invalidate(any(), eq(OutboundTokenProvider.InvalidationReason.UPSTREAM_REJECTED));
