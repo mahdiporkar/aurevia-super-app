@@ -24,20 +24,41 @@ import reactor.netty.resources.ConnectionProvider;
 class AuthorizationWebClientConfiguration {
   @Bean
   @Qualifier("authorizationWebClient")
-  WebClient authorizationWebClient(@Value("${aurevia.authorization-service.base-url}") String url,
-      @Value("${aurevia.authorization-service.authentication-mode:basic}") String mode,
-      @Value("${aurevia.authorization-service.username:bff}") String username,
-      @Value("${aurevia.authorization-service.password:change-me}") String password,
-      @Value("${aurevia.authorization-service.mtls-key-store:}") String keyStore,
-      @Value("${aurevia.authorization-service.mtls-key-store-password:}") String keyPassword,
-      @Value("${aurevia.authorization-service.mtls-trust-store:}") String trustStore,
-      @Value("${aurevia.authorization-service.mtls-trust-store-password:}") String trustPassword)
+  WebClient authorizationWebClient(@Value("${kandoo.authorization-service.base-url}") String url,
+      @Value("${kandoo.authorization-service.authentication-mode:basic}") String mode,
+      @Value("${kandoo.authorization-service.username:bff}") String username,
+      @Value("${kandoo.authorization-service.password:change-me}") String password,
+      @Value("${kandoo.authorization-service.mtls-key-store:}") String keyStore,
+      @Value("${kandoo.authorization-service.mtls-key-store-password:}") String keyPassword,
+      @Value("${kandoo.authorization-service.mtls-trust-store:}") String trustStore,
+      @Value("${kandoo.authorization-service.mtls-trust-store-password:}") String trustPassword)
       throws Exception {
     RouteNormalizer.allowlistedTarget(url);
     WebClient.Builder builder = WebClient.builder().baseUrl(url).filter((request,next) -> Mono.deferContextual(context -> {
       String correlation=context.getOrDefault(CorrelationIds.CONTEXT_KEY,"");
-      if(correlation.isBlank())return next.exchange(request);
-      return next.exchange(ClientRequest.from(request).header(CorrelationIds.HEADER,correlation).build());
+      return org.springframework.security.core.context.ReactiveSecurityContextHolder
+          .getContext()
+          .map(security -> security.getAuthentication())
+          .filter(authentication -> authentication != null && authentication.isAuthenticated() && authentication.getPrincipal() instanceof com.kandoo.bff.security.SessionIdentity)
+          .flatMap(authentication -> {
+            com.kandoo.bff.security.SessionIdentity identity =
+                com.kandoo.bff.security.SessionIdentity.from(authentication);
+            ClientRequest.Builder forwarded = ClientRequest.from(request);
+            if (!correlation.isBlank()) forwarded.header(CorrelationIds.HEADER,correlation);
+            if (!request.headers().containsKey("X-Actor")) {
+              forwarded.headers(headers -> {
+                headers.set("X-Actor",identity.username());
+                headers.set("X-Actor-Subject",identity.subject());
+                headers.set("X-Actor-Issuer",identity.issuer());
+              });
+            }
+            return next.exchange(forwarded.build());
+          })
+          .switchIfEmpty(Mono.defer(() -> {
+            if (correlation.isBlank()) return next.exchange(request);
+            return next.exchange(ClientRequest.from(request)
+                .header(CorrelationIds.HEADER,correlation).build());
+          }));
     }));
     ConnectionProvider pool=ConnectionProvider.builder("authorization-service")
         .maxConnections(100).pendingAcquireMaxCount(250)
