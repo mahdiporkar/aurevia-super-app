@@ -150,27 +150,29 @@ public class OperationSupersetProxyController {
         authorization.recordSupersetHealth(integrationCode,status)).then();
   }
 
-  private Mono<Void> proxyFor(String publicInstance, String path,
-      ServerWebExchange exchange, Principal principal,boolean directIntegration) {
+   private Mono<Void> proxyFor(String publicInstance, String path,
+                              ServerWebExchange exchange, Principal principal,boolean directIntegration) {
     SessionIdentity identity = SessionIdentity.from(principal);
     String safePath = RouteNormalizer.normalizePath(path == null || path.isBlank() ? "/" : path);
     String rawQuery = exchange.getRequest().getURI().getRawQuery();
     return readBody(exchange).flatMap(body->{
       SupersetRequestInspector.Hint hint=requestInspector.inspect(body);
       Mono<Map> resolution=directIntegration
-          ?authorization.resolveSupersetIntegration(publicInstance)
-          :authorization.resolveSupersetProxy(publicInstance);
+        ?authorization.resolveSupersetIntegration(publicInstance)
+        :authorization.resolveSupersetProxy(publicInstance);
       return resolution.flatMap(target -> {
         String integrationCode=publicInstance==null||publicInstance.isBlank()
-            ?String.valueOf(target.get("public_code")):publicInstance;
+          ?String.valueOf(target.get("public_code")):publicInstance;
         return authorization.supersetAccess(identity.issuer(), identity.subject(),
-              integrationCode,String.valueOf(target.get("operation_code")),safePath,
-              exchange.getRequest().getMethod().name(),rawQuery,hint.type(),hint.id())
-            .flatMap(decision -> "ALLOW".equals(decision.get("result"))
-                ? forward(exchange,identity,selectAssetTarget(target,safePath),safePath,rawQuery,body,
-                    integrationCode,Boolean.TRUE.equals(decision.get("editAllowed")))
-                : Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    String.valueOf(decision.get("reasonCode")))));
+            integrationCode,String.valueOf(target.get("operation_code")),safePath,
+            exchange.getRequest().getMethod().name(),rawQuery,hint.type(),hint.id())
+          .flatMap(decision -> "ALLOW".equals(decision.get("result"))
+            ? forward(exchange,identity,selectAssetTarget(target,safePath),safePath,rawQuery,body,
+            integrationCode,
+            Boolean.TRUE.equals(decision.get("editAllowed")),
+            "SUPERSET_ADMIN_ALLOWED".equals(decision.get("reasonCode")))
+            : Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN,
+            String.valueOf(decision.get("reasonCode")))));
       });
     });
   }
@@ -218,6 +220,8 @@ public class OperationSupersetProxyController {
           if("REMOTE_USER".equals(String.valueOf(target.get("auth_mode")))) {
             headers.set("X-Aurevia-Subject", identity.subject());
             headers.set("X-Aurevia-Issuer", identity.issuer());
+            headers.set("X-Aurevia-Username", identity.username());
+            headers.set("X-Aurevia-Superset-Admin", Boolean.toString(adminAllowed));
             if (editAllowed) headers.set("X-Aurevia-Superset-Edit", "true");
           }
           headers.set("X-Correlation-ID", correlationId(exchange));
