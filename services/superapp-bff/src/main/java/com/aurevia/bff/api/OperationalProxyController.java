@@ -63,7 +63,7 @@ public class OperationalProxyController {
     SessionIdentity identity = SessionIdentity.from(principal);
     String path = RouteNormalizer.normalizePath(exchange.getRequest().getPath().value());
     String method = exchange.getRequest().getMethod().name();
-     return authorization.resolveRoute(path, method, identity)
+    return authorization.resolveRoute(path, method, identity)
         .flatMap(route -> authorize(route, identity, exchange)
             .doOnSuccess(ignoredDecision -> trace(route, identity, exchange, "ALLOW", 0))
             .doOnError(error -> trace(route, identity, exchange, "DENY",
@@ -107,9 +107,13 @@ public class OperationalProxyController {
     if (declaredLength > maxBody || maxBody > Integer.MAX_VALUE) return Mono.error(new ResponseStatusException(
         HttpStatus.PAYLOAD_TOO_LARGE));
     OutboundAuthMode mode=OutboundAuthMode.valueOf(route.authMode());
-    boolean validTransport=mode==OutboundAuthMode.LEGACY_SERVICE_TOKEN
-        ? "INTERNAL_LEGACY_HEADER".equals(route.credentialTransport())
-        : "USER_AUTHORIZATION_HEADER".equals(route.credentialTransport());
+    boolean validTransport = switch (mode) {
+      case LEGACY_SERVICE_TOKEN, LEGACY_BASIC_AUTH ->
+        "INTERNAL_LEGACY_HEADER".equals(route.credentialTransport());
+
+      case FORWARD_USER_TOKEN ->
+        "USER_AUTHORIZATION_HEADER".equals(route.credentialTransport());
+    };
     if(!validTransport) return Mono.error(new ResponseStatusException(HttpStatus.BAD_GATEWAY,
         "Outbound authentication transport does not match the route mode"));
     OutboundTokenProvider provider=outboundProviders.stream().filter(p->p.supports(mode)).findFirst()
@@ -119,10 +123,20 @@ public class OperationalProxyController {
     var session=new OutboundTokenProvider.AuthenticatedSession(subject,tokens.accessToken());
     var context=new OutboundTokenProvider.RequestContext(correlationId(exchange),
         route.routeId().toString(),route.operationId().toString());
-    return readBody(exchange, (int) maxBody).flatMap(body -> provider.resolve(target,session,context).flatMap(credential->
-        callWithRetry(route,handle,tokens,provider,target,session,context,credential,
-            exchange,body,subject,issuer,route.retryEnabled()?route.maxRetries():0))
-            .flatMap(response -> writeResponse(route, response, exchange)));
+    int maxRetries = mode != OutboundAuthMode.LEGACY_BASIC_AUTH
+      && route.retryEnabled()
+      ? route.maxRetries()
+      : 0;
+
+    return readBody(exchange, (int) maxBody)
+      .flatMap(body -> provider.resolve(target, session, context)
+        .flatMap(credential ->
+          callWithRetry(
+            route, handle, tokens, provider, target,
+            session, context, credential,
+            exchange, body, subject, issuer, maxRetries))
+        .flatMap(response ->
+          writeResponse(route, response, exchange)));
   }
 
   private Mono<UpstreamResponse> callWithRetry(RouteResolution route,String handle,
@@ -167,8 +181,16 @@ public class OperationalProxyController {
   private Mono<UpstreamResponse> call(RouteResolution route, String publicAccessToken, OutboundCredential outbound,
       ServerWebExchange exchange, byte[] body, String subject, String issuer) {
     String correlation=correlationId(exchange);
-    tokenEvidence.dispatch(correlation,route.routeId().toString(),route.operationId().toString(),
-        route.authMode(),subject,publicAccessToken,outbound);
+    if (!OutboundAuthMode.LEGACY_BASIC_AUTH.name().equals(route.authMode())) {
+      tokenEvidence.dispatch(
+        correlation,
+        route.routeId().toString(),
+        route.operationId().toString(),
+        route.authMode(),
+        subject,
+        publicAccessToken,
+        outbound);
+    }
     String query = exchange.getRequest().getURI().getRawQuery();
     var uri=gatewayTargets.resolve(route.gatewayBaseUrl(),
         route.upstreamPath()!=null?route.upstreamPath()
@@ -184,8 +206,8 @@ public class OperationalProxyController {
           copy(exchange.getRequest().getHeaders(), headers, HttpHeaders.ACCEPT);
           copy(exchange.getRequest().getHeaders(), headers, HttpHeaders.CONTENT_TYPE);
           headers.set("X-Correlation-ID", correlation);
-          headers.set("X-Aurevia-Subject", subject);
-          headers.set("X-Aurevia-Issuer", issuer);
+          headers.set("X-Kandoo-Subject", subject);
+          headers.set("X-Kandoo-Issuer", issuer);
           if(route.preserveHost()&&exchange.getRequest().getHeaders().getHost()!=null) {
             headers.setHost(exchange.getRequest().getHeaders().getHost());
           }
@@ -269,3 +291,4 @@ public class OperationalProxyController {
 
   private record UpstreamResponse(HttpStatusCode status, HttpHeaders headers, byte[] body) {}
 }
+
