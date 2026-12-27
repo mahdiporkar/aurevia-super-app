@@ -1,5 +1,4 @@
 package com.aurevia.authz.directory;
-
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
@@ -13,7 +12,28 @@ public class OuAccessService {
   public OuAccessService(OuDirectoryRepository directory) { this.directory=directory; }
 
   @Transactional
+  public void syncSnapshotAssignment(
+    UUID userId,
+    String issuer,
+    UUID ouId) {
+    directory.lockAccessGroupMutation();
+    directory.lockOuSync(issuer);
+
+    if (ouId == null) {
+      directory.deactivateAssignments(userId);
+    } else {
+      directory.deactivateOtherAssignments(userId, ouId);
+      directory.assignOu(userId, ouId);
+    }
+
+    recalculateUser(userId);
+  }
+
+
+  @Transactional
   public SyncResult syncLogin(LoginDirectoryIdentity identity) {
+    directory.lockAccessGroupMutation();
+    directory.lockOuSync(identity.issuer());
     UUID userId=upsertUser(identity);
     if(identity.distinguishedName()==null || identity.distinguishedName().isBlank()) {
       // Missing trusted directory data fails closed for calculated memberships.
@@ -34,6 +54,8 @@ public class OuAccessService {
   @Transactional
   public SyncResult syncDirectoryObservation(UUID userId,String issuer,String distinguishedName,
       String ouExternalId) {
+    directory.lockAccessGroupMutation();
+    directory.lockOuSync(issuer);
     var parsed=DirectoryDnParser.parseUser(distinguishedName);
     String knownExternal=directory.ouExternalIdByDn(issuer,parsed.ouDn()).orElse(null);
     String external=nonBlank(ouExternalId)?ouExternalId:nonBlank(knownExternal)?knownExternal:"dn-sha256:"+sha256(parsed.ouDn().toLowerCase(Locale.ROOT));
@@ -53,6 +75,7 @@ public class OuAccessService {
 
   @Transactional
   public int recalculateUser(UUID userId) {
+    directory.lockAccessGroupMutation();
     String subjectKey=directory.subjectKey(userId);
     String userDn=directory.activeUserDn(userId).orElse(null);
     for(var group:directory.calculatedGroups()) {
@@ -65,7 +88,13 @@ public class OuAccessService {
       OuDirectoryRepository.CalculatedGroup group) {
     var rules=directory.activeRules(group.id());
     List<UUID> matches=rules.stream()
-      .filter(rule->OuRuleEvaluator.matches(userDn,rule.externalDn(),rule.mode()))
+      .filter(rule ->
+        userDn != null
+          && rule.externalDn() != null
+          && OuRuleEvaluator.matches(
+          userDn, rule.externalDn(), rule.mode()
+        )
+      )
       .map(OuDirectoryRepository.GroupRule::id).toList();
     Set<UUID> desired=new LinkedHashSet<>();
     if("ALL_OF".equals(group.combiner())) {
@@ -79,7 +108,8 @@ public class OuAccessService {
     for(UUID source:current) if(!desired.contains(source)) {
       directory.deactivateRuleMembership(userId,group.id(),source);
     }
-    boolean hasAny=!desired.isEmpty()||hasOtherSource;
+    boolean hasAny=group.active()
+      && (!desired.isEmpty()||hasOtherSource);
     if(hadAny!=hasAny) {
       long version=directory.incrementMembershipVersion(userId);
       enqueueMembership(userId,group,subjectKey,hasAny,version);
@@ -105,3 +135,4 @@ public class OuAccessService {
       String directoryExternalId,Map<String,String> attributes) {}
   public record SyncResult(UUID userId,UUID ouId,int effectiveGroups) {}
 }
+
