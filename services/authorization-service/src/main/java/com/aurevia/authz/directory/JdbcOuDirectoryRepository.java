@@ -13,6 +13,32 @@ import org.springframework.stereotype.Repository;
 class JdbcOuDirectoryRepository implements OuDirectoryRepository {
   private final JdbcClient database;
   private final PrimaryIdentityProvider primary;
+
+  @Override
+  public void lockOuSync(String issuer) {
+    database.sql("""
+      SELECT 1
+      FROM pg_advisory_xact_lock(
+        hashtextextended('directory-ou:' || :issuer, 0)
+      )
+      """)
+      .param("issuer", issuer)
+      .query(Integer.class)
+      .single();
+  }
+
+  @Override
+  public void lockAccessGroupMutation() {
+    database.sql("""
+      select 1
+      from pg_advisory_xact_lock(
+        hashtextextended('kandoo:access-group-mutation',0)
+      )
+      """)
+      .query(Integer.class)
+      .single();
+  }
+
   JdbcOuDirectoryRepository(JdbcClient database,PrimaryIdentityProvider primary) {
     this.database=database;this.primary=primary;
   }
@@ -64,36 +90,98 @@ class JdbcOuDirectoryRepository implements OuDirectoryRepository {
       where issuer=:issuer and lower(external_dn)=lower(:dn)
       """).param("issuer",issuer).param("dn",dn).query(String.class).optional();
   }
-  @Override public UUID upsertOu(String issuer,String external,DirectoryDnParser.ParsedUserDn parsed) {
-    Optional<UUID> byDn=database.sql("""
-      select id from directory_ou where issuer=:issuer and lower(external_dn)=lower(:dn)
-      """).param("issuer",issuer).param("dn",parsed.ouDn()).query(UUID.class).optional();
-    if(byDn.isPresent()) {
+
+  @Override
+  public UUID upsertOu(String issuer, String external,
+                       DirectoryDnParser.ParsedUserDn parsed) {
+
+    lockOuSync(issuer);
+
+    Optional<UUID> byDn = database.sql("""
+      SELECT id
+      FROM directory_ou
+      WHERE issuer = :issuer
+        AND lower(external_dn) = lower(:dn)
+      FOR UPDATE
+      """)
+      .param("issuer", issuer)
+      .param("dn", parsed.ouDn())
+      .query(UUID.class)
+      .optional();
+
+    if (byDn.isPresent()) {
       database.sql("""
-        update directory_ou set external_id=:external,external_path=:path,name=:name,
-          active=true,last_synced_at=now(),updated_at=now(),version=version+1 where id=:id
-        """).param("id",byDn.get()).param("external",external)
-        .param("path",parsed.ouPath()).param("name",parsed.ouName()).update();
+        UPDATE directory_ou
+        SET external_path = :path,
+            name = :name,
+            last_synced_at = now(),
+            updated_at = now(),
+            version = version + 1
+        WHERE id = :id
+        """)
+        .param("id", byDn.get())
+        .param("path", parsed.ouPath())
+        .param("name", parsed.ouName())
+        .update();
+
       return byDn.get();
     }
+
     return database.sql("""
-      insert into directory_ou(issuer,external_id,external_dn,external_path,name)
-      values(:issuer,:external,:dn,:path,:name)
-      on conflict(issuer,external_id) do update set external_dn=excluded.external_dn,
-        external_path=excluded.external_path,name=excluded.name,active=true,
-        last_synced_at=now(),updated_at=now(),version=directory_ou.version+1 returning id
-      """).param("issuer",issuer).param("external",external).param("dn",parsed.ouDn())
-      .param("path",parsed.ouPath()).param("name",parsed.ouName()).query(UUID.class).single();
+      INSERT INTO directory_ou(
+          issuer, external_id, external_dn, external_path, name
+      )
+      VALUES (:issuer, :external, :dn, :path, :name)
+      ON CONFLICT (issuer, external_id)
+      DO UPDATE SET
+          external_path = EXCLUDED.external_path,
+          name = EXCLUDED.name,
+          last_synced_at = now(),
+          updated_at = now(),
+          version = directory_ou.version + 1
+      RETURNING id
+      """)
+      .param("issuer", issuer)
+      .param("external", external)
+      .param("dn", parsed.ouDn())
+      .param("path", parsed.ouPath())
+      .param("name", parsed.ouName())
+      .query(UUID.class)
+      .single();
   }
+
+
   @Override public void deactivateOtherAssignments(UUID user,UUID ou) { database.sql("""
       update user_ou_assignment set active=false,removed_at=now(),updated_at=now()
       where user_id=:user and active and ou_id<>:ou
       """).param("user",user).param("ou",ou).update(); }
-  @Override public void assignOu(UUID user,UUID ou) { database.sql("""
-      insert into user_ou_assignment(user_id,ou_id) values(:user,:ou)
-      on conflict (user_id) where active and source='ACTIVE_DIRECTORY'
-      do update set ou_id=excluded.ou_id,last_seen_at=now(),updated_at=now(),removed_at=null
-      """).param("user",user).param("ou",ou).update(); }
+
+  @Override
+  public void assignOu(UUID user, UUID ou) {
+
+    int assigned = database.sql("""
+      INSERT INTO user_ou_assignment(user_id, ou_id)
+      SELECT :user, id
+      FROM directory_ou
+      WHERE id = :ou
+        AND active = true
+      ON CONFLICT (user_id)
+        WHERE active AND source = 'ACTIVE_DIRECTORY'
+      DO UPDATE SET
+          ou_id = EXCLUDED.ou_id,
+          last_seen_at = now(),
+          updated_at = now(),
+          removed_at = null
+      """)
+      .param("user", user)
+      .param("ou", ou)
+      .update();
+
+    if (assigned == 0) {
+      deactivateAssignments(user);
+    }
+  }
+
   @Override public void deactivateAssignments(UUID user) { database.sql("""
       update user_ou_assignment set active=false,removed_at=now(),updated_at=now()
       where user_id=:user and active
@@ -105,15 +193,39 @@ class JdbcOuDirectoryRepository implements OuDirectoryRepository {
       select o.external_dn from user_ou_assignment a join directory_ou o on o.id=a.ou_id
       where a.user_id=:user and a.active and o.active
       """).param("user",user).query(String.class).optional(); }
-  @Override public List<CalculatedGroup> calculatedGroups() { return database.sql("""
-      select id,code,rule_combiner::text combiner,active from access_group
+  @Override
+  public List<CalculatedGroup> calculatedGroups() {
+    return database.sql("""
+      select id,code,rule_combiner::text combiner,active
+      from access_group
       where group_type='CALCULATED'
-      """).query(CalculatedGroup.class).list(); }
-  @Override public List<GroupRule> activeRules(UUID group) { return database.sql("""
-      select r.id,r.match_mode::text mode,o.external_dn as "externalDn"
-      from access_group_ou_rule r join directory_ou o on o.id=r.ou_id
-      where r.access_group_id=:group and r.active and o.active
-      """).param("group",group).query(GroupRule.class).list(); }
+      order by id
+      for update
+      """)
+      .query(CalculatedGroup.class)
+      .list();
+  }
+
+  @Override
+  public List<GroupRule> activeRules(UUID group) {
+    return database.sql("""
+      SELECT
+          r.id,
+          r.match_mode::text AS mode,
+          CASE
+              WHEN o.active THEN o.external_dn
+              ELSE NULL
+          END AS "externalDn"
+      FROM access_group_ou_rule r
+      JOIN directory_ou o ON o.id = r.ou_id
+      WHERE r.access_group_id = :group
+        AND r.active
+      """)
+      .param("group", group)
+      .query(GroupRule.class)
+      .list();
+  }
+
   @Override public Set<UUID> activeRuleSources(UUID user,UUID group) { return new HashSet<>(database.sql("""
       select source_id from effective_group_membership
       where user_id=:user and access_group_id=:group and source_type='OU_RULE' and active
@@ -148,14 +260,47 @@ class JdbcOuDirectoryRepository implements OuDirectoryRepository {
         :event||':'||:user||':'||:group||':'||:version)
       """).param("group",group).param("event",event).param("subjectKey",subjectKey)
       .param("code",code).param("user",user).param("version",version).update(); }
-  @Override public int effectiveGroupCount(UUID user) { return database.sql("""
-      select count(distinct access_group_id) from effective_group_membership
-      where user_id=:user and active
-      """).param("user",user).query(Integer.class).single(); }
-  @Override public void enqueueRecalculation(UUID group,String actor) { database.sql("""
-      insert into ou_recalculation_job(access_group_id,requested_by)
-      values(:group,:actor) on conflict do nothing
-      """).param("group",group).param("actor",actor).update(); }
+  @Override
+  public int effectiveGroupCount(UUID user) {
+    return database.sql("""
+      select count(distinct m.access_group_id)
+      from effective_group_membership m
+      join access_group g
+        on g.id=m.access_group_id
+      where m.user_id=:user
+        and m.active
+        and g.active
+      """)
+      .param("user",user)
+      .query(Integer.class)
+      .single();
+  }
+  @Override
+  public void enqueueRecalculation(UUID groupId,String actor) {
+    database.sql("""
+      insert into ou_recalculation_job(
+        access_group_id,
+        requested_by
+      )
+      values(:groupId,:actor)
+      on conflict (access_group_id)
+      where status in ('PENDING','RUNNING')
+      do update set
+        status='PENDING',
+        last_user_id=null,
+        processed_users=0,
+        attempts=0,
+        available_at=now(),
+        claimed_at=null,
+        claim_owner=null,
+        safe_error=null,
+        completed_at=null,
+        requested_by=excluded.requested_by
+      """)
+      .param("groupId",groupId)
+      .param("actor",actor)
+      .update();
+  }
   @Override public Optional<RecalculationClaim> claimRecalculation(UUID owner) { return database.sql("""
       with candidate as (
         select id from ou_recalculation_job
@@ -167,9 +312,30 @@ class JdbcOuDirectoryRepository implements OuDirectoryRepository {
       from candidate where job.id=candidate.id
       returning job.id,job.last_user_id as "lastUserId"
       """).param("owner",owner).query(RecalculationClaim.class).optional(); }
-  @Override public List<UUID> usersAfter(UUID cursor,int limit) { return database.sql("""
-      select id from app_user where (:cursor is null or id>:cursor) order by id limit :limit
-      """).param("cursor",cursor).param("limit",limit).query(UUID.class).list(); }
+  @Override
+  public List<UUID> usersAfter(UUID cursor, int limit) {
+    if (cursor == null) {
+      return database.sql("""
+            select id from app_user
+            order by id
+            limit :limit
+            """)
+        .param("limit", limit)
+        .query(UUID.class)
+        .list();
+    }
+
+    return database.sql("""
+        select id from app_user
+        where id > :cursor
+        order by id
+        limit :limit
+        """)
+      .param("cursor", cursor)
+      .param("limit", limit)
+      .query(UUID.class)
+      .list();
+  }
   @Override public void completeRecalculation(UUID id,UUID owner,int processed) { database.sql("""
       update ou_recalculation_job set status='COMPLETED',completed_at=now(),
         processed_users=processed_users+:processed,claimed_at=null,claim_owner=null
@@ -191,3 +357,4 @@ class JdbcOuDirectoryRepository implements OuDirectoryRepository {
       """).param("id",id).param("owner",owner).param("max",max)
       .param("error",error).update(); }
 }
+
