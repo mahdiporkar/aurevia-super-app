@@ -63,7 +63,7 @@ public class OperationalProxyController {
     SessionIdentity identity = SessionIdentity.from(principal);
     String path = RouteNormalizer.normalizePath(exchange.getRequest().getPath().value());
     String method = exchange.getRequest().getMethod().name();
-    return authorization.resolveRoute(path, method)
+     return authorization.resolveRoute(path, method, identity)
         .flatMap(route -> authorize(route, identity, exchange)
             .doOnSuccess(ignoredDecision -> trace(route, identity, exchange, "ALLOW", 0))
             .doOnError(error -> trace(route, identity, exchange, "DENY",
