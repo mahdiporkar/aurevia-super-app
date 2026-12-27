@@ -55,25 +55,62 @@ public class JdbcPanelRepository implements PanelRepository {
       .param("mfManifestUrl",settings.mfManifestUrl())
       .param("manifestUrl",settings.resourceManifestUrl()).param("active",p.active())
       .param("sort",p.sortOrder()).update();}
-  @Override public int update(UUID id,long version,PanelCommand p,PanelSettings settings){return database.sql("""
-    update panel set code=:code,name_fa=:fa,name_en=:en,description=:description,slug=:slug,
-      service_slug=:service,remote_name=:remoteName,default_route_id=:defaultRoute,
-      remote_entry_path=:remote,exposed_module=:module,route_base_path=:route,
-      semantic_version=:semver,contract_version=:contract,integrity=:integrity,active=:active,
-      resource_definition_mode=:resourceMode,classification=:classification,
-      mf_manifest_url=:mfManifestUrl,resource_manifest_url=:manifestUrl,
-      sort_order=:sort,version=version+1,updated_at=now()
-    where id=:id and version=:version
-    """).param("id",id).param("version",version).param("code",p.code()).param("fa",p.nameFa())
-      .param("en",p.nameEn()).param("description",p.description()).param("slug",p.slug())
-      .param("service",settings.serviceSlug()).param("remoteName",settings.remoteName())
-      .param("defaultRoute",settings.defaultRouteId())
-      .param("remote",p.remoteEntry()).param("module",p.exposedModule()).param("route",p.routeBasePath())
-      .param("semver",p.semanticVersion()).param("contract",p.contractVersion()).param("integrity",p.integrity())
-      .param("resourceMode",settings.resourceDefinitionMode()).param("classification",settings.classification())
-      .param("mfManifestUrl",settings.mfManifestUrl())
-      .param("manifestUrl",settings.resourceManifestUrl())
-      .param("active",p.active()).param("sort",p.sortOrder()).update();}
+  @Override
+  public int update(
+    UUID id,
+    long version,
+    PanelCommand p,
+    PanelSettings settings
+  ) {
+
+    return database.sql("""
+        update panel set
+          name_fa=:fa,
+          name_en=:en,
+          description=:description,
+          slug=:slug,
+          service_slug=:service,
+          remote_name=:remoteName,
+          default_route_id=:defaultRoute,
+          remote_entry_path=:remote,
+          exposed_module=:module,
+          route_base_path=:route,
+          semantic_version=:semver,
+          contract_version=:contract,
+          integrity=:integrity,
+          active=:active,
+          resource_definition_mode=:resourceMode,
+          classification=:classification,
+          mf_manifest_url=:mfManifestUrl,
+          resource_manifest_url=:manifestUrl,
+          sort_order=:sort,
+          version=version+1,
+          updated_at=now()
+        where id=:id and version=:version
+        """)
+      .param("id", id)
+      .param("version", version)
+      .param("fa", p.nameFa())
+      .param("en", p.nameEn())
+      .param("description", p.description())
+      .param("slug", p.slug())
+      .param("service", settings.serviceSlug())
+      .param("remoteName", settings.remoteName())
+      .param("defaultRoute", settings.defaultRouteId())
+      .param("remote", p.remoteEntry())
+      .param("module", p.exposedModule())
+      .param("route", p.routeBasePath())
+      .param("semver", p.semanticVersion())
+      .param("contract", p.contractVersion())
+      .param("integrity", p.integrity())
+      .param("resourceMode", settings.resourceDefinitionMode())
+      .param("classification", settings.classification())
+      .param("mfManifestUrl", settings.mfManifestUrl())
+      .param("manifestUrl", settings.resourceManifestUrl())
+      .param("active", p.active())
+      .param("sort", p.sortOrder())
+      .update();
+  }
   @Override public int archive(UUID id,long version){return database.sql("update panel set active=false,version=version+1,updated_at=now() where id=:id and version=:version").param("id",id).param("version",version).update();}
   @Override public void enqueue(UUID id,String event,String key,long version){database.sql("""
     insert into outbox_event(aggregate_type,aggregate_id,event_type,payload,idempotency_key)
