@@ -42,6 +42,15 @@ public final class OuAccessAdminController {
       @Valid @RequestBody GroupRequest request,@RequestHeader("X-Actor") String actor) {
     return access.updateGroup(id,version,request,actor);
   }
+  @DeleteMapping("/access-groups/{id}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void deleteGroup(
+    @PathVariable UUID id,
+    @RequestParam long version,
+    @RequestHeader("X-Actor") String actor) {
+
+    access.deleteGroup(id,version,actor);
+  }
 
   @PostMapping("/access-groups/{id}/rules") @ResponseStatus(HttpStatus.CREATED)
   public VersionResponse addRule(@PathVariable UUID id,@Valid @RequestBody RuleRequest request,
