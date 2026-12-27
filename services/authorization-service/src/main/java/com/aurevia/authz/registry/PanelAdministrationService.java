@@ -26,22 +26,104 @@ public class PanelAdministrationService {
   public List<PanelView> panels(){return repository.panels();}
   public List<AuditView> audit(int limit){return repository.audit(Math.min(Math.max(limit,1),500));}
 
-  @Transactional public MutationResult create(PanelCommand command,String actor){
-    PanelSettings normalized=validate(command,null);UUID id=UUID.randomUUID();
-    repository.create(id,command,normalized);repository.enqueue(id,"PANEL_CREATED",command.code(),0);
-    audit(actor,"panel.created",id,command.code(),null,securityState(command,normalized));
-    return new MutationResult(id,0);
+  @Transactional
+  public MutationResult create(
+    PanelCommand command,
+    String actor
+  ) {
+
+    UUID id = UUID.randomUUID();
+
+    String generatedCode = generateStableCode(
+      command.slug(),
+      id
+    );
+
+    PanelCommand effectiveCommand =
+      command.withCode(generatedCode);
+
+    PanelSettings normalized =
+      validate(effectiveCommand, null);
+
+    repository.create(
+      id,
+      effectiveCommand,
+      normalized
+    );
+
+    repository.enqueue(
+      id,
+      "PANEL_CREATED",
+      effectiveCommand.code(),
+      0
+    );
+
+    audit(
+      actor,
+      "panel.created",
+      id,
+      effectiveCommand.code(),
+      null,
+      securityState(effectiveCommand, normalized)
+    );
+
+    return new MutationResult(id, 0);
   }
-  @Transactional public MutationResult update(UUID id,long version,PanelCommand command,String actor){
-    Map<String,Object> before=repository.panel(id).map(PanelAdministrationService::securityState)
-        .orElse(null);
-    PanelSettings normalized=validate(command,id);
-    if(repository.update(id,version,command,normalized)!=1)
-      throw new OptimisticLockingFailureException("panel changed or missing");
-    repository.enqueue(id,"PANEL_UPDATED",command.code(),version+1);
-    audit(actor,"panel.updated",id,command.code(),before,securityState(command,normalized));
-    return new MutationResult(id,version+1);
+  @Transactional
+  public MutationResult update(
+    UUID id,
+    long version,
+    PanelCommand command,
+    String actor
+  ) {
+
+    PanelView existingPanel = repository.panel(id)
+      .orElseThrow(() ->
+        new OptimisticLockingFailureException(
+          "panel changed or missing"
+        )
+      );
+
+    Map<String, Object> before =
+      securityState(existingPanel);
+
+    PanelCommand effectiveCommand =
+      command.withCode(existingPanel.code());
+
+    PanelSettings normalized =
+      validate(effectiveCommand, id);
+
+    if (repository.update(
+      id,
+      version,
+      effectiveCommand,
+      normalized
+    ) != 1) {
+
+      throw new OptimisticLockingFailureException(
+        "panel changed or missing"
+      );
+    }
+
+    repository.enqueue(
+      id,
+      "PANEL_UPDATED",
+      effectiveCommand.code(),
+      version + 1
+    );
+
+    audit(
+      actor,
+      "panel.updated",
+      id,
+      effectiveCommand.code(),
+      before,
+      securityState(effectiveCommand, normalized)
+    );
+
+    return new MutationResult(id, version + 1);
   }
+
   @Transactional public void archive(UUID id,long version,String actor){
     Map<String,Object> before=repository.panel(id).map(PanelAdministrationService::securityState)
         .orElse(null);
@@ -55,7 +137,7 @@ public class PanelAdministrationService {
     if(!p.code().matches("^[A-Z][A-Z0-9_-]{1,99}$"))throw new IllegalArgumentException("code must be uppercase and stable");
     if(!p.slug().matches("^[a-z][a-z0-9-]{1,49}$"))throw new IllegalArgumentException("slug must be lowercase kebab-case");
     String service=value(p.serviceSlug(),p.slug());if(!service.matches("^[a-z][a-z0-9-]{1,49}$"))throw new IllegalArgumentException("invalid serviceSlug");
-    String remote=value(p.remoteName(),"aurevia_"+p.slug().replace("-","_"));if(!remote.matches("^[A-Za-z][A-Za-z0-9_]*$"))throw new IllegalArgumentException("invalid remoteName");
+    String remote=value(p.remoteName(),"kandoo_"+p.slug().replace("-","_"));if(!remote.matches("^[A-Za-z][A-Za-z0-9_]*$"))throw new IllegalArgumentException("invalid remoteName");
     String route=p.routeBasePath();String prefix=route.replaceFirst("^/","");if(!prefix.matches("^[a-z][a-z0-9-]{1,49}$"))throw new IllegalArgumentException("invalid routeBasePath");
     if(RESERVED.contains(prefix)&&!route.equals(repository.routePath(id).orElse(null)))throw new IllegalArgumentException("reserved routeBasePath");
     if(repository.routePathExists(route,id))throw new IllegalArgumentException("routeBasePath already exists");
@@ -101,4 +183,27 @@ public class PanelAdministrationService {
   }
   private static String value(String value,String fallback){return value==null||value.isBlank()?fallback:value;}
   private static String blankToNull(String value){return value==null||value.isBlank()?null:value.trim();}
+
+  private static String generateStableCode(
+    String slug,
+    UUID id
+  ) {
+    if (slug == null ||
+      !slug.matches("^[a-z][a-z0-9-]{1,49}$")) {
+
+      throw new IllegalArgumentException(
+        "slug must be lowercase kebab-case"
+      );
+    }
+
+    String prefix = slug
+      .toUpperCase(Locale.ROOT)
+      .replace("-", "_");
+
+    String suffix = id.toString()
+      .replace("-", "")
+      .toUpperCase(Locale.ROOT);
+
+    return prefix + "_" + suffix;
+  }
 }
