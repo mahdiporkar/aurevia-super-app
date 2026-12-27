@@ -40,14 +40,14 @@ class JdbcProxyRouteRepository implements ProxyRouteRepository {
       .param("authProfile",value.outboundAuthProfileId()==null?null:value.outboundAuthProfileId().toString())
       .param("active",value.active()).param("actor",value.actor()).update(); }
   @Override public boolean updateTarget(UUID id,long version,TargetValue value) { return database.sql("""
-      update service_target set code=:code,name=:name,description=nullif(:description,''),
+        update service_target set name=:name,description=nullif(:description,''),
         gateway_base_url=:url,upstream_base_path=:upstream,environment=:environment,
         tls_profile_ref=nullif(:tls,''),secret_ref=nullif(:secret,''),health_check_path=:health,
         connect_timeout_ms=:connect,response_timeout_ms=:response,max_response_size=:size,
         outbound_auth_profile_id=coalesce(cast(:authProfile as uuid),outbound_auth_profile_id),
         active=:active,version=version+1,updated_at=now(),updated_by=:actor
       where id=:id and version=:version
-      """).param("code",value.code()).param("name",value.name())
+      """).param("name",value.name())
       .param("description",value.description()).param("url",value.gatewayBaseUrl())
       .param("upstream",value.upstreamBasePath()).param("environment",value.environment())
       .param("tls",value.tlsProfileRef()).param("secret",value.secretRef())
@@ -101,7 +101,7 @@ class JdbcProxyRouteRepository implements ProxyRouteRepository {
       .param("retry",value.retryEnabled()).param("retries",value.maxRetries())
       .param("active",value.active()).param("actor",value.actor()).update(); }
   @Override public boolean updateRoute(UUID id,long version,RouteValue value) { return database.sql("""
-      update proxy_route set code=:code,panel_id=:panel,service_target_id=:target,
+        update proxy_route set panel_id=:panel,service_target_id=:target,
         outbound_auth_profile_id=:authProfile,service_slug=:serviceSlug,
         path_prefix=:path,normalized_path_prefix=:normalized,
         strip_prefix=:strip,rewrite_pattern=nullif(:pattern,''),
@@ -109,7 +109,7 @@ class JdbcProxyRouteRepository implements ProxyRouteRepository {
         allowed_methods=:methods,preserve_host=:host,retry_enabled=:retry,
         max_retries=:retries,active=:active,version=version+1,updated_at=now(),updated_by=:actor
       where id=:id and version=:version
-      """).param("code",value.code()).param("panel",value.panelId())
+      """).param("panel",value.panelId())
       .param("target",value.serviceTargetId()).param("serviceSlug",value.serviceSlug())
       .param("authProfile",value.outboundAuthProfileId())
       .param("path",value.pathPrefix()).param("normalized",value.normalizedPathPrefix())
