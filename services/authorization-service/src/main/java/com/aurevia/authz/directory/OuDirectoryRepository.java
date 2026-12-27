@@ -14,6 +14,7 @@ interface OuDirectoryRepository {
   void assignOu(UUID userId,UUID ouId);
   void deactivateAssignments(UUID userId);
   void lockOuSync(String issuer);
+  void lockAccessGroupMutation();
   String subjectKey(UUID userId);
   Optional<String> activeUserDn(UUID userId);
   List<CalculatedGroup> calculatedGroups();
