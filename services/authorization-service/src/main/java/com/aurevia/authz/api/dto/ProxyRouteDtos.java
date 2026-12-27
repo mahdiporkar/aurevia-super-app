@@ -10,14 +10,14 @@ import java.util.UUID;
 
 public final class ProxyRouteDtos {
   private ProxyRouteDtos() {}
-  public record TargetRequest(@NotBlank String code,@NotBlank String name,String description,
+  public record TargetRequest(String code,@NotBlank String name,String description,
       @NotBlank String gatewayBaseUrl,@NotBlank String upstreamBasePath,
       @NotBlank String environment,String tlsProfileRef,String secretRef,
       @NotBlank String healthCheckPath,@Min(100) @Max(30000) int connectTimeoutMs,
       @Min(100) @Max(120000) int responseTimeoutMs,
       @Min(1024) @Max(104857600) long maxResponseSize,UUID outboundAuthProfileId,
       boolean active) {}
-  public record RouteRequest(@NotBlank String code,@NotNull UUID panelId,
+  public record RouteRequest(String code,@NotNull UUID panelId,
       @NotNull UUID serviceTargetId,@NotNull UUID outboundAuthProfileId,
       @NotBlank String serviceSlug,@NotBlank String pathPrefix,
       @Min(0) @Max(20) int stripPrefix,String rewritePattern,String rewriteReplacement,
@@ -34,3 +34,4 @@ public final class ProxyRouteDtos {
   public record ValidationResponse(boolean valid,String normalizedPathPrefix) {}
   public record PreviewResponse(String incomingPath,String upstreamPath,UUID routeId) {}
 }
+
