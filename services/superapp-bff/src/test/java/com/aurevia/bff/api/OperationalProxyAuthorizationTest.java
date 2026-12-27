@@ -65,11 +65,11 @@ class OperationalProxyAuthorizationTest {
       .header("Authorization","Bearer browser-injected").header("X-Internal-Legacy-Authorization","Bearer browser-injected"));
     exchange.getSession().block().getAttributes().put(VaultLogoutHandler.HANDLE,"handle");
     StepVerifier.create(controller.proxy("api","",exchange,new SessionIdentity("https://issuer.example","user-subject","user"))).verifyComplete();
-    assertThat(sent.get().headers().getFirst("Authorization")).isEqualTo("Bearer "+tokens.accessToken());
+    assertThat(sent.get().headers().getFirst("Authorization"))
+      .isEqualTo(legacy ? "Bearer opaque-unit-legacy-credential" : "Bearer " + tokens.accessToken());
     assertThat(sent.get().url().toString())
       .isEqualTo("http://operation-gateway/test-sso-service/api/test/whoami");
-    assertThat(sent.get().headers().getFirst("X-Internal-Legacy-Authorization"))
-      .isEqualTo(legacy?"Bearer opaque-unit-legacy-credential":null);
+    assertThat(sent.get().headers().containsKey("X-Internal-Legacy-Authorization")).isFalse();
     assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("{\"authenticated\":true}");
     assertThat(exchange.getResponse().getHeaders().containsKey("Authorization")).isFalse();
   }
