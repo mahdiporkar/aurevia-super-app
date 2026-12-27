@@ -187,3 +187,4 @@ import org.springframework.web.server.ResponseStatusException;
   private static Map<String,Object> safe(ProfileCommand p){return Map.of("code",p.code(),"authMode",p.authMode(),"tokenConnectionRef",p.tokenConnectionRef(),"credentialSecretRef",p.credentialSecretRef(),"active",p.active());}
   private static Map<String,Object> safe(ProfileView p){return Map.of("code",p.code(),"authMode",p.authMode(),"tokenConnectionRef",String.valueOf(p.tokenConnectionRef()),"credentialSecretRef",String.valueOf(p.credentialSecretRef()),"version",p.version());}
 }
+
