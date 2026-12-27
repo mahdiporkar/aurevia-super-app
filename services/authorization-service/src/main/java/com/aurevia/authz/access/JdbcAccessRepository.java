@@ -276,8 +276,25 @@ public class JdbcAccessRepository implements AccessRepository {
         """).param("type", type).param("subject", subject).param("resource", resource)
         .param("action", action).query(ExistingGrant.class).optional();
   }
-  @Override public void createGrant(UUID id, String type, UUID subject, UUID resource, UUID action,
+   @Override public void createGrant(UUID id, String type, UUID subject, UUID resource, UUID action,
       String relation, Instant expiresAt) {
+    if("ACCESS_GROUP".equals(type)) {
+      Boolean active=database.sql("""
+      select active
+      from access_group
+      where id=:id
+      for update
+      """)
+        .param("id",subject)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
+
+      if(!Boolean.TRUE.equals(active)) {
+        throw new IllegalArgumentException(
+          "Access group must be active before granting access");
+      }
+    }
     if("ROLE".equals(type)) {
       String status=database.sql("select status::text from application_role where id=:id for update")
           .param("id",subject).query(String.class).optional().orElse(null);
