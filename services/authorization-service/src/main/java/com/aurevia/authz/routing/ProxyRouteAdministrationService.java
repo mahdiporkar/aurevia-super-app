@@ -31,7 +31,7 @@ public class ProxyRouteAdministrationService {
 
   public ProxyRouteAdministrationService(ProxyRouteRepository routes,AuditTrail audit,
       RouteResolutionService resolver,
-      @Value("${aurevia.routing.approved-gateway-hosts:operation-gateway}") String hosts) {
+      @Value("${kandoo.routing.approved-gateway-hosts:operation-gateway}") String hosts) {
     this.routes=routes;this.audit=audit;this.resolver=resolver;
     this.approvedGatewayHosts=Arrays.stream(hosts.split(",")).map(String::trim)
         .map(value->value.toLowerCase(Locale.ROOT)).filter(value->!value.isBlank())
@@ -48,21 +48,62 @@ public class ProxyRouteAdministrationService {
 
   @Transactional
   public Map<String,Object> createTarget(TargetRequest request,String actor) {
-    UUID id=UUID.randomUUID();
-    var value=targetValue(id,request,actor);
+    UUID id = UUID.randomUUID();
+
+    String generatedCode = "target-" + id.toString().replace("-", "");
+
+    var value = targetValue(id, request, actor, generatedCode);
+
     routes.insertTarget(value);
-    audit.success("PROXY_ROUTE","proxy.target.created",null,null,"SERVICE_TARGET",
-        id.toString(),request.code(),"CREATE",null,safeTarget(request));
+
+    audit.success(
+      "PROXY_ROUTE",
+      "proxy.target.created",
+      null,
+      null,
+      "SERVICE_TARGET",
+      id.toString(),
+      value.code(),
+      "CREATE",
+      null,
+      safeTarget(request, value.code())
+    );
+
     return target(id);
   }
 
   @Transactional
-  public Map<String,Object> updateTarget(UUID id,long version,TargetRequest request,String actor) {
-    Map<String,Object> before=target(id);
-    if(!routes.updateTarget(id,version,targetValue(id,request,actor))) conflictVersion();
-    Map<String,Object> after=target(id);
-    audit.success("PROXY_ROUTE","proxy.target.updated",null,null,"SERVICE_TARGET",
-        id.toString(),request.code(),"UPDATE",before,after);
+  public Map<String,Object> updateTarget(
+    UUID id,
+    long version,
+    TargetRequest request,
+    String actor
+  ) {
+    Map<String,Object> before = target(id);
+
+    String existingCode = (String) before.get("code");
+
+    var value = targetValue(id, request, actor, existingCode);
+
+    if (!routes.updateTarget(id, version, value)) {
+      conflictVersion();
+    }
+
+    Map<String,Object> after = target(id);
+
+    audit.success(
+      "PROXY_ROUTE",
+      "proxy.target.updated",
+      null,
+      null,
+      "SERVICE_TARGET",
+      id.toString(),
+      existingCode,
+      "UPDATE",
+      before,
+      after
+    );
+
     return after;
   }
 
@@ -97,30 +138,46 @@ public class ProxyRouteAdministrationService {
   @Transactional
   public Map<String,Object> createRoute(RouteRequest request,String actor) {
     validateRoute(request);
-    UUID id=UUID.randomUUID();
-    String prefix=RoutePathPolicy.prefix(request.pathPrefix());
-    routes.insertRoute(routeValue(id,request,actor));
+
+    UUID id = UUID.randomUUID();
+    String generatedCode = "route-" + id.toString().replace("-", "");
+
+    String prefix = RoutePathPolicy.prefix(request.pathPrefix());
+
+    routes.insertRoute(routeValue(id,request,actor,generatedCode));
+
     audit.success("PROXY_ROUTE","proxy.route.created",null,null,"PROXY_ROUTE",
-        id.toString(),request.code(),"CREATE",null,
-        Map.of("pathPrefix",prefix,"targetId",request.serviceTargetId().toString(),
-            "authProfileId",request.outboundAuthProfileId().toString()));
+      id.toString(),generatedCode,"CREATE",null,
+      Map.of("pathPrefix",prefix,"targetId",request.serviceTargetId().toString(),
+        "authProfileId",request.outboundAuthProfileId().toString()));
+
     return route(id);
   }
 
   @Transactional
   public Map<String,Object> updateRoute(UUID id,long version,RouteRequest request,String actor) {
     validateRoute(request);
-    Map<String,Object> before=route(id);
+
+    Map<String,Object> before = route(id);
+    String existingCode = (String) before.get("code");
+
     // Shrinking allowedMethods must not strand active operations that can no longer resolve.
-    List<String> methods=request.allowedMethods().stream().map(this::method).toList();
+    List<String> methods = request.allowedMethods().stream().map(this::method).toList();
+
     if(operations(id).stream().anyMatch(row->Boolean.TRUE.equals(row.get("active"))
-        &&!methods.contains(String.valueOf(row.get("http_method"))))) {
+      &&!methods.contains(String.valueOf(row.get("http_method"))))) {
       throw bad("ROUTE_METHODS_EXCLUDE_ACTIVE_OPERATION");
     }
-    if(!routes.updateRoute(id,version,routeValue(id,request,actor))) conflictVersion();
-    Map<String,Object> after=route(id);
+
+    if(!routes.updateRoute(id,version,routeValue(id,request,actor,existingCode))) {
+      conflictVersion();
+    }
+
+    Map<String,Object> after = route(id);
+
     audit.success("PROXY_ROUTE","proxy.route.updated",null,null,"PROXY_ROUTE",
-        id.toString(),request.code(),"UPDATE",before,after);
+      id.toString(),existingCode,"UPDATE",before,after);
+
     return after;
   }
 
@@ -184,25 +241,50 @@ public class ProxyRouteAdministrationService {
     return Map.of("matched",true,"operation",matches.getFirst());
   }
 
-  private ProxyRouteRepository.TargetValue targetValue(UUID id,TargetRequest request,String actor) {
-    URI gateway=validateGateway(request.gatewayBaseUrl());
-    return new ProxyRouteRepository.TargetValue(id,code(request.code()),limit(request.name(),255),
-        nullable(request.description()),gateway.toString(),
-        RoutePathPolicy.definition(request.upstreamBasePath()),code(request.environment()),
-        reference(request.tlsProfileRef()),reference(request.secretRef()),
-        RoutePathPolicy.definition(request.healthCheckPath()),request.connectTimeoutMs(),
-        request.responseTimeoutMs(),request.maxResponseSize(),request.outboundAuthProfileId(),
-        request.active(),limit(actor,255));
+  private ProxyRouteRepository.TargetValue targetValue(
+    UUID id,
+    TargetRequest request,
+    String actor,
+    String stableCode
+  ) {
+    URI gateway = validateGateway(request.gatewayBaseUrl());
+
+    return new ProxyRouteRepository.TargetValue(
+      id,
+      code(stableCode),
+      limit(request.name(),255),
+      nullable(request.description()),
+      gateway.toString(),
+      RoutePathPolicy.definition(request.upstreamBasePath()),
+      code(request.environment()),
+      reference(request.tlsProfileRef()),
+      reference(request.secretRef()),
+      RoutePathPolicy.definition(request.healthCheckPath()),
+      request.connectTimeoutMs(),
+      request.responseTimeoutMs(),
+      request.maxResponseSize(),
+      request.outboundAuthProfileId(),
+      request.active(),
+      limit(actor,255)
+    );
   }
 
-  private ProxyRouteRepository.RouteValue routeValue(UUID id,RouteRequest request,String actor) {
-    return new ProxyRouteRepository.RouteValue(id,code(request.code()),request.panelId(),
-        request.serviceTargetId(),request.outboundAuthProfileId(),serviceSlug(request.serviceSlug()),
-        RoutePathPolicy.definition(request.pathPrefix()),RoutePathPolicy.prefix(request.pathPrefix()),
-        request.stripPrefix(),nullable(request.rewritePattern()),
-        nullable(request.rewriteReplacement()),request.priority(),request.allowedMethods().stream()
-            .map(this::method).toArray(String[]::new),request.preserveHost(),request.retryEnabled(),
-        request.maxRetries(),request.active(),limit(actor,255));
+  private ProxyRouteRepository.RouteValue routeValue(
+    UUID id,RouteRequest request,String actor,String stableCode
+  ) {
+    return new ProxyRouteRepository.RouteValue(
+      id,code(stableCode),request.panelId(),
+      request.serviceTargetId(),request.outboundAuthProfileId(),
+      serviceSlug(request.serviceSlug()),
+      RoutePathPolicy.definition(request.pathPrefix()),
+      RoutePathPolicy.prefix(request.pathPrefix()),
+      request.stripPrefix(),nullable(request.rewritePattern()),
+      nullable(request.rewriteReplacement()),
+      request.priority(),request.allowedMethods().stream()
+      .map(this::method).toArray(String[]::new),
+      request.preserveHost(),request.retryEnabled(),
+      request.maxRetries(),request.active(),limit(actor,255)
+    );
   }
 
   private ProxyRouteRepository.OperationValue operationValue(UUID id,UUID routeId,
@@ -347,12 +429,20 @@ public class ProxyRouteAdministrationService {
     if(value==null||value.length()>max) throw bad("INVALID_FIELD_LENGTH");
     return value;
   }
-  private static Map<String,Object> safeTarget(TargetRequest value) {
-    return Map.of("code",value.code(),"gatewayHost",URI.create(value.gatewayBaseUrl()).getHost(),
-        "environment",value.environment(),"active",value.active());
+  private static Map<String,Object> safeTarget(
+    TargetRequest value,
+    String stableCode
+  ) {
+    return Map.of(
+      "code", stableCode,
+      "gatewayHost", URI.create(value.gatewayBaseUrl()).getHost(),
+      "environment", value.environment(),
+      "active", value.active()
+    );
   }
   private static void conflictVersion() { throw new OptimisticLockingFailureException("VERSION_CONFLICT"); }
   private static ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST,message); }
   private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
   private static ResponseStatusException conflict(String message) { return new ResponseStatusException(HttpStatus.CONFLICT,message); }
 }
+
