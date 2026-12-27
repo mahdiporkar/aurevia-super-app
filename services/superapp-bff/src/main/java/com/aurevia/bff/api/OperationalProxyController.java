@@ -176,8 +176,11 @@ public class OperationalProxyController {
     var request = gateways.client(route.connectTimeoutMs()).method(exchange.getRequest().getMethod()).uri(uri)
         .headers(headers -> {
           headers.remove("X-Internal-Legacy-Authorization");
-          headers.setBearerAuth(publicAccessToken);
-          if(outbound.legacy())headers.set("X-Internal-Legacy-Authorization",outbound.scheme()+" "+outbound.token());
+          if (outbound.legacy()) {
+            headers.set(HttpHeaders.AUTHORIZATION, outbound.scheme() + " " + outbound.token());
+          } else {
+            headers.setBearerAuth(publicAccessToken);
+          }
           copy(exchange.getRequest().getHeaders(), headers, HttpHeaders.ACCEPT);
           copy(exchange.getRequest().getHeaders(), headers, HttpHeaders.CONTENT_TYPE);
           headers.set("X-Correlation-ID", correlation);
