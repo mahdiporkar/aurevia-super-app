@@ -1,8 +1,9 @@
 package com.aurevia.authz.directory;
 
 import static com.aurevia.authz.api.dto.OuAccessDtos.*;
-
-import com.aurevia.authz.observability.AuditTrail;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import com.kandoo.authz.observability.AuditTrail;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -35,6 +36,7 @@ public class OuAccessAdministrationService {
 
   @Transactional
   public VersionResponse createGroup(GroupRequest request,String actor) {
+    repository.lockAccessGroupMutation();
     validateGroup(request);
     UUID id=UUID.randomUUID();
     repository.insertGroup(id,request.code(),request.name(),request.description(),
@@ -46,37 +48,185 @@ public class OuAccessAdministrationService {
   }
 
   @Transactional
-  public VersionResponse updateGroup(UUID id,long version,GroupRequest request,String actor) {
+  public VersionResponse updateGroup(
+    UUID id,long version,GroupRequest request,String actor) {
+    repository.lockAccessGroupMutation();
     validateGroup(request);
-    if(!repository.groupCode(id).equals(request.code())) {
-      throw new IllegalArgumentException("access group code is immutable");
+
+    var group=repository.lockGroup(id);
+
+    long currentVersion=
+      ((Number)group.get("version")).longValue();
+
+    if(currentVersion!=version) {
+      throw new OptimisticLockingFailureException(
+        "Access group changed or missing");
     }
-    if(!repository.updateGroup(id,version,request.name(),request.description(),
-        request.ruleCombiner(),request.active())) {
-      throw new OptimisticLockingFailureException("access group changed or missing");
+
+    if(!group.get("code").equals(request.code())) {
+      throw new IllegalArgumentException(
+        "access group code is immutable");
     }
+
+    boolean previousActive=
+      Boolean.TRUE.equals(group.get("active"));
+
+    boolean statusChanged=
+      previousActive!=request.active();
+
+    if(!repository.updateGroup(
+      id,
+      version,
+      request.name(),
+      request.description(),
+      request.ruleCombiner(),
+      request.active())) {
+
+      throw new OptimisticLockingFailureException(
+        "access group changed or missing");
+    }
+
+    if(statusChanged) {
+      repository.enqueueGroupStatus(
+        id,version+1,request.active());
+    }
+
     recalculations.enqueue(id,actor);
-    audit.success("OU_ACCESS","ACCESS_GROUP_UPDATED",null,null,"ACCESS_GROUP",
-        id.toString(),request.code(),"UPDATE",null,Map.of("version",version+1));
+
+    String auditEvent=statusChanged
+      ? (request.active()
+      ? "ACCESS_GROUP_ACTIVATED"
+      : "ACCESS_GROUP_DEACTIVATED")
+      : "ACCESS_GROUP_UPDATED";
+
+    audit.success(
+      "OU_ACCESS",
+      auditEvent,
+      null,
+      null,
+      "ACCESS_GROUP",
+      id.toString(),
+      request.code(),
+      "UPDATE",
+      null,
+      Map.of(
+        "version",version+1,
+        "previousActive",previousActive,
+        "active",request.active(),
+        "statusChanged",statusChanged
+      ));
+
     return new VersionResponse(id,version+1);
   }
 
   @Transactional
-  public VersionResponse addRule(UUID groupId,RuleRequest request,String actor) {
-    String mode=request.matchMode().toUpperCase(Locale.ROOT);
-    if(!MODES.contains(mode)) throw new IllegalArgumentException("matchMode must be EXACT or SUBTREE");
-    UUID ruleId=UUID.randomUUID();
-    repository.insertRule(ruleId,groupId,request.ouId(),mode,actor);
+  public void deleteGroup(UUID id,long version,String actor) {
+    repository.lockAccessGroupMutation();
+
+    var group=repository.lockGroup(id);
+
+    long currentVersion=((Number)group.get("version")).longValue();
+
+    if(currentVersion!=version) {
+      throw new OptimisticLockingFailureException(
+        "Access group changed");
+    }
+
+    if(Boolean.TRUE.equals(group.get("active"))) {
+      throw new ResponseStatusException(
+        HttpStatus.CONFLICT,
+        "Access group must be inactive before deletion");
+    }
+
+    List<String> dependencies=
+      repository.groupDeletionDependencies(id);
+
+    if(!dependencies.isEmpty()) {
+      throw new ResponseStatusException(
+        HttpStatus.CONFLICT,
+        "Access group has dependencies: "
+          + String.join(", ",dependencies));
+    }
+
+    if(!repository.deleteGroup(id,version)) {
+      throw new OptimisticLockingFailureException(
+        "Access group changed or missing");
+    }
+
+    audit.success(
+      "OU_ACCESS",
+      "ACCESS_GROUP_DELETED",
+      null,
+      null,
+      "ACCESS_GROUP",
+      id.toString(),
+      group.get("code").toString(),
+      "DELETE",
+      null,
+      Map.of("version",version,"actor",actor));
+  }
+
+  @Transactional
+  public VersionResponse addRule(
+    UUID groupId,
+    RuleRequest request,
+    String actor
+  ) {
+    repository.lockAccessGroupMutation();
+
+    String mode = request.matchMode()
+      .toUpperCase(Locale.ROOT);
+
+    if (!MODES.contains(mode)) {
+      throw new IllegalArgumentException(
+        "matchMode must be EXACT or SUBTREE"
+      );
+    }
+
+    UUID newRuleId = UUID.randomUUID();
+
+    var rule = repository.insertRule(
+      newRuleId,
+      groupId,
+      request.ouId(),
+      mode,
+      actor
+    );
+
+    UUID ruleId = (UUID) rule.get("id");
+    long version = ((Number) rule.get("version")).longValue();
+
     repository.bumpGroup(groupId);
-    recalculations.enqueue(groupId,actor);
-    audit.success("OU_ACCESS","OU_RULE_CREATED",null,null,"ACCESS_GROUP",
-        groupId.toString(),groupId.toString(),"UPDATE",null,
-        Map.of("ruleId",ruleId.toString(),"matchMode",mode));
-    return new VersionResponse(ruleId,0);
+
+    recalculations.enqueue(groupId, actor);
+
+    String auditEvent = version == 0
+      ? "OU_RULE_CREATED"
+      : "OU_RULE_REACTIVATED";
+
+    audit.success(
+      "OU_ACCESS",
+      auditEvent,
+      null,
+      null,
+      "ACCESS_GROUP",
+      groupId.toString(),
+      groupId.toString(),
+      "UPDATE",
+      null,
+      Map.of(
+        "ruleId", ruleId.toString(),
+        "matchMode", mode,
+        "version", version
+      )
+    );
+
+    return new VersionResponse(ruleId, version);
   }
 
   @Transactional
   public void removeRule(UUID groupId,UUID ruleId,String actor) {
+    repository.lockAccessGroupMutation();
     repository.disableRule(groupId,ruleId);
     repository.bumpGroup(groupId);
     recalculations.enqueue(groupId,actor);
@@ -107,6 +257,7 @@ public class OuAccessAdministrationService {
 
   @Transactional
   public PendingGrantResponse grant(GrantRequest request,String actor) {
+    repository.lockAccessGroupMutation();
     var target=repository.activeGrantTarget(request.applicationId(),request.accessGroupId());
     UUID id=UUID.randomUUID();
     repository.insertApplicationGrant(id,request.applicationId(),request.accessGroupId(),actor);
@@ -119,6 +270,7 @@ public class OuAccessAdministrationService {
 
   @Transactional
   public void revoke(UUID grantId,String actor) {
+    repository.lockAccessGroupMutation();
     var target=repository.activeGrant(grantId);
     repository.revokeGrant(grantId,actor);
     repository.enqueueGrant(grantId,"APPLICATION_GROUP_GRANT_DELETE",target.groupCode(),
@@ -142,3 +294,4 @@ public class OuAccessAdministrationService {
     }
   }
 }
+
