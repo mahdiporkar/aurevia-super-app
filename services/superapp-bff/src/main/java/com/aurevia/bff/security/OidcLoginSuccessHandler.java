@@ -83,7 +83,6 @@ public class OidcLoginSuccessHandler implements ServerAuthenticationSuccessHandl
     Map<String, Object> claims = authentication.getPrincipal().getAttributes();
     Map<String,Object> metadata=registration.getProviderDetails().getConfigurationMetadata();
     String subjectClaim=string(metadata.get(DynamicClientRegistrationRepository.SUBJECT_CLAIM),"sub");
-    String usernameClaim=string(metadata.get(DynamicClientRegistrationRepository.USERNAME_CLAIM),"preferred_username");
     String groupsClaim=string(metadata.get(DynamicClientRegistrationRepository.GROUPS_CLAIM),"groups");
     String subject = string(claims.get(subjectClaim), authentication.getName());
     String issuer = authentication.getPrincipal() instanceof OidcUser oidc
@@ -105,7 +104,9 @@ public class OidcLoginSuccessHandler implements ServerAuthenticationSuccessHandl
     identity.put("providerCode",registration.getRegistrationId());
     identity.put("issuer", issuer);
     identity.put("subject", subject);
-    identity.put("username", string(claims.get(usernameClaim), subject));
+    String username = OidcUsernameResolver.resolve(claims, registration);
+    if (username == null) throw new IllegalStateException("OIDC username claim is missing");
+    identity.put("username", username);
     identity.put("displayName", string(claims.get("name"), subject));
     identity.put("email", claims.get("email"));
     identity.put("groups", groups);
