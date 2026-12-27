@@ -101,6 +101,23 @@ public class JdbcIdentityRepository implements IdentityRepository {
   @Override public long upsertRoleAssignment(String type, UUID subjectId, UUID roleId,
       Instant expiresAt, String actor) {
     String status = lockRole(roleId);
+     if("ACCESS_GROUP".equals(type)) {
+      boolean active=database.sql("""
+      select active
+      from access_group
+      where id=:id
+      for update
+      """)
+        .param("id",subjectId)
+        .query(Boolean.class)
+        .optional()
+        .orElse(false);
+
+      if(!active) {
+        throw new IllegalArgumentException(
+          "Access group must be active before assigning a role");
+      }
+    }
     if (!"ACTIVE".equals(status)) {
       throw new IllegalArgumentException("Role must be active before assigning it");
     }
