@@ -7,6 +7,7 @@ import java.util.UUID;
 /** Persistence port for one authoritative Active Directory snapshot. */
 interface ActiveDirectorySyncRepository {
   void lockOuSync(String issuer);
+  void lockAccessGroupMutation();
   void startRun(UUID runId);
   void completeRun(UUID runId,int discoveredOus,int discoveredUsers);
   void failRun(UUID runId,int discoveredOus,int discoveredUsers,String safeError);
